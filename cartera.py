@@ -1,0 +1,209 @@
+"""
+Construcció de carteres segons el perfil de l'inversor i regles d'interpretació.
+
+Tot es decideix amb informació disponible a la data d'inici (sense mirar el futur):
+vocació, TER i patrimoni del trimestre anterior, i rendibilitat passada fins a aquella data.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+import calculs as c
+from dades import RF, RV
+
+# % de renda variable i caiguda màxima que cada perfil hauria d'estar disposat a acceptar
+PERFILS = {
+    "Conservador": {"rv": 0.20, "caiguda_tolerada": -0.10},
+    "Moderat": {"rv": 0.40, "caiguda_tolerada": -0.15},
+    "Equilibrat": {"rv": 0.60, "caiguda_tolerada": -0.25},
+    "Dinàmic": {"rv": 0.80, "caiguda_tolerada": -0.35},
+    "Agressiu": {"rv": 1.00, "caiguda_tolerada": -0.50},
+}
+NOMS_PERFILS = list(PERFILS)
+FEM = {"Conservador": "conservadora", "Moderat": "moderada", "Equilibrat": "equilibrada",
+       "Dinàmic": "dinàmica", "Agressiu": "agressiva"}  # "la cartera moderada"
+PATRIMONI_MINIM = 20e6  # € : deixa fora fons molt petits
+SALT_EXTREM = 0.40  # rendibilitat mensual > 40 % en valor absolut = dada sospitosa
+
+
+def rendiments_tots(d) -> pd.DataFrame:
+    """Rendibilitats mensuals de tots els fons CNMV i ETF, en una sola taula."""
+    vl = pd.concat([d["vl"], d["etf"]], axis=1)
+    return c.rendiments(vl).iloc[1:]
+
+
+def univers(d, r_tots: pd.DataFrame, t0: pd.Timestamp, producte: str) -> pd.DataFrame:
+    """Fons candidats a la data t0, amb la informació coneguda en aquell moment."""
+    files = []
+    if producte in ("Només fons", "Barreja"):
+        trim = d["trim"][d["trim"]["data"] <= t0].sort_values("data")
+        trim = trim.drop_duplicates("isin", keep="last")
+        trim = trim[(trim["data"] > t0 - pd.DateOffset(months=6))]  # informació recent
+        f = d["fons"][["isin", "nom", "compartiment", "classe", "gestora", "ultim_mes", "desaparegut"]]
+        u = trim.merge(f, on="isin")
+        u = u[u["vocacio"].isin(RV + RF) & (u["divisa"] == "EUR") & (u["patrimoni"] >= PATRIMONI_MINIM)
+              & (u["ter"] > 0)]  # TER 0 = vehicles especials (p. ex. traspassos), no fons normals
+        # ha de tenir valor liquidatiu a t0
+        vl_t0 = d["vl"].loc[t0]
+        u = u[u["isin"].map(vl_t0).notna()]
+        # control de qualitat: sense salts extrems
+        salts = r_tots[u["isin"]].abs().max() > SALT_EXTREM
+        u = u[~u["isin"].map(salts)]
+        # una sola classe per fons: la de més patrimoni
+        u = u.sort_values("patrimoni", ascending=False).drop_duplicates(["nom", "compartiment"])
+        u["tipus"] = np.where(u["clase_fondo"].str.contains("replica", case=False, na=False),
+                              "Fons indexat", "Fons actiu")
+        u["nom_mostra"] = np.where(u["compartiment"].str.upper().str.startswith("COMPARTIMENTO 0")
+                                   | (u["compartiment"] == u["nom"]),
+                                   u["nom"], u["nom"] + " – " + u["compartiment"])
+        u["estat"] = np.where(u["desaparegut"], "Desaparegut " + u["ultim_mes"].dt.strftime("%m/%Y"), "Viu")
+        files.append(u[["isin", "nom_mostra", "gestora", "vocacio", "tipus", "ter", "patrimoni", "estat"]])
+    if producte in ("Només ETF", "Barreja"):
+        e = d["etf_fons"].copy()
+        e = e[e["isin"].map(d["etf"].loc[t0]).notna()]
+        e["nom_mostra"], e["gestora"], e["tipus"] = e["nom"], "iShares (BlackRock)", "ETF"
+        e["patrimoni"], e["estat"] = np.nan, "Viu"
+        files.append(e[["isin", "nom_mostra", "gestora", "vocacio", "tipus", "ter", "patrimoni", "estat"]])
+    u = pd.concat(files, ignore_index=True)
+    u["bloc"] = np.where(u["vocacio"].isin(RV), "Renda variable", "Renda fixa")
+    # rendibilitat dels 12 mesos anteriors a t0 (si n'hi ha)
+    passat = r_tots.loc[t0 - pd.DateOffset(months=12) + pd.offsets.MonthEnd(0):t0]
+    if len(passat) >= 12:
+        u["rend_12m"] = u["isin"].map((1 + passat).prod(min_count=12) - 1)
+    else:
+        u["rend_12m"] = np.nan
+    return u
+
+
+CRITERIS = {
+    "Cost més baix (TER)": ("ter", True),
+    "Fons més grans (patrimoni)": ("patrimoni", False),
+    "Millor rendibilitat dels últims 12 mesos": ("rend_12m", False),
+}
+
+
+def _tria(cand: pd.DataFrame, n: int, criteri: str, barreja: bool) -> pd.DataFrame:
+    col, asc = CRITERIS[criteri]
+    if col == "patrimoni":  # els ETF no tenen patrimoni a la base: queden al final
+        cand = cand.assign(patrimoni=cand["patrimoni"].fillna(-1))
+    cand = cand.dropna(subset=[col]).sort_values(col, ascending=asc)
+    if not barreja:
+        return cand.head(n)
+    # barreja: meitat fons i meitat ETF, alternant
+    fons, etf = cand[cand["tipus"] != "ETF"], cand[cand["tipus"] == "ETF"]
+    n_etf = min(len(etf), n // 2)
+    return pd.concat([etf.head(n_etf), fons.head(n - n_etf)])
+
+
+def construir(u: pd.DataFrame, perfil: str, n_fons: int, criteri: str, producte: str) -> pd.DataFrame:
+    """Tria els fons i en calcula el pes. Pes igual dins de cada bloc."""
+    w_rv = PERFILS[perfil]["rv"]
+    if w_rv in (0, 1):
+        n_rv = n_fons if w_rv == 1 else 0
+    else:
+        n_rv = min(max(1, round(n_fons * w_rv)), n_fons - 1)
+    trossos = []
+    for bloc, n, w in [("Renda variable", n_rv, w_rv), ("Renda fixa", n_fons - n_rv, 1 - w_rv)]:
+        if n == 0 or w == 0:
+            continue
+        t = _tria(u[u["bloc"] == bloc], n, criteri, producte == "Barreja")
+        if len(t):
+            trossos.append(t.assign(pes=w / len(t)))
+    cart = pd.concat(trossos)
+    cart["pes"] = cart["pes"] / cart["pes"].sum()
+    return cart
+
+
+# On van els diners si un fons desapareix: l'ETF de referència del mateix bloc
+ETF_REFUGI = {"Renda variable": "IWDA.AS", "Renda fixa": "IEAG.AS"}
+
+
+def avaluar(cart, r_tots, rf, inici, capital, aportacio, cada):
+    rr = r_tots.loc[inici:, cart["isin"]].copy()
+    for isin, bloc in zip(cart["isin"], cart["bloc"]):
+        # després de desaparèixer (o si falta algun mes), es fa servir l'ETF del bloc
+        rr[isin] = rr[isin].fillna(r_tots.loc[inici:, ETF_REFUGI[bloc]])
+    r = c.rend_cartera(rr, cart.set_index("isin")["pes"])
+    ind = c.indicadors(r, rf)
+    sim = c.simular(r, capital, aportacio, cada)
+    ter = float((cart["ter"] * cart["pes"]).sum())
+    # cost aproximat: TER aplicat cada mes sobre el capital invertit
+    cost = float((sim["capital"].shift(1).dropna() * ter / 100 / 12).sum())
+    return {"r": r, "ind": ind, "sim": sim, "ter": ter, "cost": cost,
+            "final": sim["capital"].iloc[-1], "aportat": sim["aportat"].iloc[-1]}
+
+
+def perfils_veins(perfil: str) -> list[str]:
+    i = NOMS_PERFILS.index(perfil)
+    return NOMS_PERFILS[max(0, i - 1): i + 2]
+
+
+# ---------- interpretació i recomanació (regles fixes, sense IA) ----------
+
+def eur(x):
+    return f"{x:,.0f} €".replace(",", ".")
+
+
+def pct(x, dec=1):
+    return f"{x * 100:.{dec}f} %".replace(".", ",")
+
+
+def interpretar(perfil: str, res: dict, alternativa_etf: dict | None) -> tuple[list[str], list[str]]:
+    """
+    Retorna (interpretació, recomanacions). Cada frase surt d'una regla
+    aplicada als indicadors calculats; no hi ha text generat lliurement.
+    """
+    jo = res[perfil]
+    ind = jo["ind"]
+    tol = PERFILS[perfil]["caiguda_tolerada"]
+    txt, rec = [], []
+
+    guany = jo["final"] - jo["aportat"]
+    txt.append(f"Amb la cartera **{FEM[perfil]}** hauries aportat {eur(jo['aportat'])} i "
+               f"n'hauries acabat tenint {eur(jo['final'])}: un {'guany' if guany >= 0 else 'pèrdua'} "
+               f"de {eur(abs(guany))}. La rendibilitat neta va ser del {pct(ind['Rendibilitat anualitzada'])} anual.")
+    txt.append(f"El pitjor moment va ser una caiguda del {pct(ind['Màxim drawdown'])} des del màxim. "
+               f"Amb 10.000 € invertits, hauries vist el saldo baixar fins a uns "
+               f"{eur(10000 * (1 + ind['Màxim drawdown']))}.")
+
+    for altre, r2 in res.items():
+        if altre == perfil:
+            continue
+        dif = r2["ind"]["Rendibilitat anualitzada"] - ind["Rendibilitat anualitzada"]
+        mes = PERFILS[altre]["rv"] > PERFILS[perfil]["rv"]
+        txt.append(f"La cartera **{FEM[altre]}** ({'més' if mes else 'menys'} arriscada) hauria donat "
+                   f"{'+' if dif >= 0 else '−'}{abs(dif) * 100:.1f} punts l'any".replace(".", ",")
+                   + f", amb una caiguda màxima del {pct(r2['ind']['Màxim drawdown'])} "
+                   f"i un capital final de {eur(r2['final'])}.")
+
+    txt.append(f"Les despeses dels fons (TER mitjà del {jo['ter']:.2f} % anual)".replace(".", ",")
+               + f" s'haurien emportat aproximadament {eur(jo['cost'])} durant el període.")
+
+    # Regla 1: risc dins del que tolera el perfil?
+    if ind["Màxim drawdown"] < tol:
+        rec.append(f"⚠️ La caiguda màxima ({pct(ind['Màxim drawdown'])}) supera el que sol tolerar un perfil "
+                   f"{perfil.lower()} ({pct(tol, 0)}). Valora una cartera menys arriscada.")
+    else:
+        rec.append(f"✅ La caiguda màxima ({pct(ind['Màxim drawdown'])}) entra dins del que tolera un perfil "
+                   f"{perfil.lower()} ({pct(tol, 0)}).")
+    # Regla 2: la cartera veïna compensa el risc millor (Sharpe)?
+    millor = max(res, key=lambda k: res[k]["ind"]["Sharpe"])
+    if millor != perfil and res[millor]["ind"]["Sharpe"] - ind["Sharpe"] > 0.10:
+        rec.append(f"📊 La cartera {FEM[millor]} va tenir una ràtio de Sharpe més alta "
+                   f"({res[millor]['ind']['Sharpe']:.2f} contra {ind['Sharpe']:.2f}): ".replace(".", ",")
+                   + "va compensar millor el risc assumit.")
+    else:
+        rec.append("📊 Entre les tres carteres, la del teu perfil té una relació rendibilitat-risc "
+                   "(Sharpe) igual o molt semblant a la millor.")
+    # Regla 3: costos
+    if alternativa_etf is not None:
+        dif = alternativa_etf["final"] - jo["final"]
+        if dif > 0:
+            rec.append(f"💶 Amb una cartera del mateix perfil feta només amb ETF (TER {alternativa_etf['ter']:.2f} %)".replace(".", ",")
+                       + f" hauries acabat amb {eur(dif)} més. Els costos pesen: compara'ls abans d'invertir.")
+        else:
+            rec.append(f"💶 Tot i tenir costos més alts, la teva selecció va superar l'alternativa amb ETF "
+                       f"en {eur(-dif)}. Recorda que això no garanteix que es repeteixi.")
+    rec.append("ℹ️ Resultats amb dades passades. No asseguren rendibilitats futures i no són assessorament financer.")
+    return txt, rec
