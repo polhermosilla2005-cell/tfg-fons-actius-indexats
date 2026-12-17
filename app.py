@@ -149,7 +149,7 @@ with tab2:
     st.markdown("#### H1 · Rendibilitat neta")
     a, b = st.columns([2, 3])
     with a:
-        mostra_t = taula.copy()
+        mostra_t = taula.astype(object)  # hi posarem text (p. ex. "6,3 %")
         for f in ["Rendibilitat anualitzada", "Volatilitat", "Màxim drawdown"]:
             mostra_t.loc[f] = mostra_t.loc[f].map(k.pct)
         mostra_t.loc["Sharpe"] = mostra_t.loc["Sharpe"].map(lambda x: f"{x:.2f}".replace(".", ","))

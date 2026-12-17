@@ -87,7 +87,8 @@ def _tria(cand: pd.DataFrame, n: int, criteri: str, barreja: bool) -> pd.DataFra
     col, asc = CRITERIS[criteri]
     if col == "patrimoni":  # els ETF no tenen patrimoni a la base: queden al final
         cand = cand.assign(patrimoni=cand["patrimoni"].fillna(-1))
-    cand = cand.dropna(subset=[col]).sort_values(col, ascending=asc)
+    # empat (mateix valor): desempata per ISIN, perquè el resultat sigui sempre el mateix
+    cand = cand.dropna(subset=[col]).sort_values([col, "isin"], ascending=[asc, True], kind="mergesort")
     if not barreja:
         return cand.head(n)
     # barreja: meitat fons i meitat ETF, alternant
