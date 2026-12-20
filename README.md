@@ -8,12 +8,20 @@ Eina educativa: no és assessorament financer.
 
 ## Què fa
 
-| Pestanya | Contingut |
-|---|---|
-| **La meva cartera** | L'usuari entra capital inicial, aportació i periodicitat, perfil de risc, nombre de fons, tipus de producte (només fons / només ETF / barreja), criteri de selecció i any d'inici. L'eina prepara la cartera del perfil, una de més arriscada i una de menys, i en mostra capital final, rendibilitat neta, volatilitat, Sharpe, màxim drawdown, TER i costos, amb gràfics, interpretació i recomanació. |
-| **Recerca (H1-H3)** | Fons actius de la CNMV (Renda Variable Internacional, inclosos els desapareguts) contra l'ETF MSCI World: H1 rendibilitat neta, H2 relació TER-rendibilitat, H3 experiment de selecció (observació 2016-2020, comprovació 2021-2025). |
-| **Validació** | Proves amb resposta coneguda i comparació amb els resultats del pilot en Excel. |
-| **Base de dades** | Mida de la base, fonts i cercador de fons. |
+**Simulador** (recorregut en 4 passos):
+1. **Benvinguda**: nom o identificador i correu opcional (només es fan servir durant la sessió; no es guarden).
+2. **El teu perfil**: qüestionari de 5 preguntes (inspirat en el test MiFID) que assigna un perfil de risc.
+3. **Preferències**: capital, aportació i periodicitat, àmbit geogràfic (zona euro / internacional), tipus de producte
+   (fons / ETF / barreja), nombre de fons, criteri de selecció i any d'inici.
+4. **Resultats**: la cartera del perfil, una de més arriscada i una de menys, amb rendibilitat neta, volatilitat,
+   pitjor caiguda, Sharpe, TER i costos en euros; gràfics; conclusions i recomanació amb regles fixes;
+   **informe en PDF** descarregable (i enviament per correu si s'hi configura un servidor SMTP).
+
+**Actius o indexats? (recerca)**: hipòtesis H1-H3 amb tots els fons de Renda Variable Internacional de la CNMV.
+
+**Dades i metodologia**: fonts, fórmules i cercador de fons.
+
+La validació contra el pilot en Excel es fa amb `validacio.py` (fora de l'app).
 
 ## Dades
 
@@ -48,7 +56,11 @@ Per regenerar les dades (cal descarregar abans els ZIP mensuals de la CNMV en un
 
 ## Fitxers
 
-- `app.py`: interfície.
+- `app.py`: navegació entre pàgines.
+- `pag_simulador.py`, `pag_recerca.py`, `pag_dades.py`: pàgines.
+- `questionari.py`: qüestionari de perfil de risc.
+- `informe.py`: informe en PDF. `correu.py`: enviament per correu (opcional).
+- `ui.py`: estil visual i elements compartits.
 - `calculs.py`: fórmules (rendibilitat anualitzada, volatilitat, Sharpe, drawdown, simulació).
 - `cartera.py`: univers de fons, construcció de carteres, interpretació i recomanació.
 - `recerca.py`: hipòtesis H1-H3.

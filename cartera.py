@@ -33,8 +33,20 @@ def rendiments_tots(d) -> pd.DataFrame:
     return c.rendiments(vl).iloc[1:]
 
 
-def univers(d, r_tots: pd.DataFrame, t0: pd.Timestamp, producte: str) -> pd.DataFrame:
+# On vol invertir l'usuari: vocacions CNMV acceptades a cada bloc
+AMBITS = {
+    "Zona euro (inclou Espanya)": {"rv": ["Renta Variable Euro"],
+                                   "rf": ["Renta Fija Euro", "Monetario", "Monetario a corto plazo"]},
+    "Internacional": {"rv": ["Renta Variable Internacional"],
+                      "rf": ["Renta Fija Internacional", "Renta Fija Euro"]},
+    "Tots dos": {"rv": RV, "rf": RF},
+}
+
+
+def univers(d, r_tots: pd.DataFrame, t0: pd.Timestamp, producte: str,
+            ambit: str = "Tots dos") -> pd.DataFrame:
     """Fons candidats a la data t0, amb la informació coneguda en aquell moment."""
+    voc = AMBITS[ambit]["rv"] + AMBITS[ambit]["rf"]
     files = []
     if producte in ("Només fons", "Barreja"):
         trim = d["trim"][d["trim"]["data"] <= t0].sort_values("data")
@@ -42,7 +54,7 @@ def univers(d, r_tots: pd.DataFrame, t0: pd.Timestamp, producte: str) -> pd.Data
         trim = trim[(trim["data"] > t0 - pd.DateOffset(months=6))]  # informació recent
         f = d["fons"][["isin", "nom", "compartiment", "classe", "gestora", "ultim_mes", "desaparegut"]]
         u = trim.merge(f, on="isin")
-        u = u[u["vocacio"].isin(RV + RF) & (u["divisa"] == "EUR") & (u["patrimoni"] >= PATRIMONI_MINIM)
+        u = u[u["vocacio"].isin(voc) & (u["divisa"] == "EUR") & (u["patrimoni"] >= PATRIMONI_MINIM)
               & (u["ter"] > 0)]  # TER 0 = vehicles especials (p. ex. traspassos), no fons normals
         # ha de tenir valor liquidatiu a t0
         vl_t0 = d["vl"].loc[t0]
@@ -61,7 +73,7 @@ def univers(d, r_tots: pd.DataFrame, t0: pd.Timestamp, producte: str) -> pd.Data
         files.append(u[["isin", "nom_mostra", "gestora", "vocacio", "tipus", "ter", "patrimoni", "estat"]])
     if producte in ("Només ETF", "Barreja"):
         e = d["etf_fons"].copy()
-        e = e[e["isin"].map(d["etf"].loc[t0]).notna()]
+        e = e[e["isin"].map(d["etf"].loc[t0]).notna() & e["vocacio"].isin(voc)]
         e["nom_mostra"], e["gestora"], e["tipus"] = e["nom"], "iShares (BlackRock)", "ETF"
         e["patrimoni"], e["estat"] = np.nan, "Viu"
         files.append(e[["isin", "nom_mostra", "gestora", "vocacio", "tipus", "ter", "patrimoni", "estat"]])
@@ -111,6 +123,8 @@ def construir(u: pd.DataFrame, perfil: str, n_fons: int, criteri: str, producte:
         t = _tria(u[u["bloc"] == bloc], n, criteri, producte == "Barreja")
         if len(t):
             trossos.append(t.assign(pes=w / len(t)))
+    if not trossos:
+        raise ValueError("No hi ha cap fons que compleixi aquestes condicions.")
     cart = pd.concat(trossos)
     cart["pes"] = cart["pes"] / cart["pes"].sum()
     return cart
