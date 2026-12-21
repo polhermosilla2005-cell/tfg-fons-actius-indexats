@@ -10,7 +10,8 @@ import ui
 def pagina():
     d, _ = ui.base()
     f = d["fons"]
-    ui.hero("Dades i metodologia", "D'on surten les dades i com es calcula cada resultat.")
+    ui.hero("Dades i metodologia", "D'on surten les dades i com es calcula cada resultat.",
+            eyebrow="Transparència")
 
     a, b, c, e = st.columns(4)
     a.metric("Classes de fons (CNMV)", f"{len(f):,}".replace(",", "."))
@@ -49,7 +50,6 @@ def pagina():
         st.dataframe(h, hide_index=True, use_container_width=True)
         tria = st.selectbox("Mostra l'evolució de", hits["isin"] + " · " + hits["nom"] + " · " + hits["classe"].fillna(""))
         s = d["vl"][tria.split(" · ")[0]].dropna()
-        fig = go.Figure(go.Scatter(x=s.index, y=s, line=dict(color="#1f6f78", width=2)))
-        fig.update_layout(template="plotly_white", height=320, yaxis_title="Valor liquidatiu (€)",
-                          margin=dict(l=10, r=10, t=10, b=10), separators=",.")
-        st.plotly_chart(fig, use_container_width=True)
+        fig = go.Figure(go.Scatter(x=s.index, y=s, line=dict(color=ui.COLOR["jo"], width=2.5),
+                                   fill="tozeroy", fillcolor="rgba(15,118,110,.07)"))
+        ui.grafic(fig, 320, yaxis_title="Valor liquidatiu (€)")

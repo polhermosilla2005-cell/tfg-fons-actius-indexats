@@ -132,6 +132,11 @@ def construir(u: pd.DataFrame, perfil: str, n_fons: int, criteri: str, producte:
 
 # On van els diners si un fons desapareix: l'ETF de referència del mateix bloc
 ETF_REFUGI = {"Renda variable": "IWDA.AS", "Renda fixa": "IEAG.AS"}
+NOM_REFUGI = {"Renda variable": "iShares Core MSCI World", "Renda fixa": "iShares Core € Aggregate Bond"}
+# ISIN oficial de cada ETF (a la base es guarden amb el codi de cotització de Yahoo)
+ISIN_ETF = {"IWDA.AS": "IE00B4L5Y983", "SXR8.DE": "IE00B5BMR087", "IS3N.DE": "IE00BKM4GZ66",
+            "EXSA.DE": "DE0002635307", "IEAG.AS": "IE00B3DKXQ41", "IEAC.AS": "IE00B3F81R35",
+            "IBGS.AS": "IE00B14X4Q57"}
 
 
 def avaluar(cart, r_tots, rf, inici, capital, aportacio, cada):
@@ -140,13 +145,71 @@ def avaluar(cart, r_tots, rf, inici, capital, aportacio, cada):
         # després de desaparèixer (o si falta algun mes), es fa servir l'ETF del bloc
         rr[isin] = rr[isin].fillna(r_tots.loc[inici:, ETF_REFUGI[bloc]])
     r = c.rend_cartera(rr, cart.set_index("isin")["pes"])
+    rend_fons = {i: c.rend_anualitzada(rr[i].dropna()) for i in rr.columns}
     ind = c.indicadors(r, rf)
     sim = c.simular(r, capital, aportacio, cada)
     ter = float((cart["ter"] * cart["pes"]).sum())
     # cost aproximat: TER aplicat cada mes sobre el capital invertit
     cost = float((sim["capital"].shift(1).dropna() * ter / 100 / 12).sum())
-    return {"r": r, "ind": ind, "sim": sim, "ter": ter, "cost": cost,
+    return {"r": r, "ind": ind, "sim": sim, "ter": ter, "cost": cost, "rend_fons": rend_fons,
             "final": sim["capital"].iloc[-1], "aportat": sim["aportat"].iloc[-1]}
+
+
+def composicio(cart: pd.DataFrame, res: dict, capital: float) -> pd.DataFrame:
+    """
+    Composició exacta d'una cartera: cada producte amb el seu ISIN, pes, diners invertits
+    al principi i valor al final. Com que la cartera es reequilibra cada mes al pes objectiu,
+    el valor final de cada posició és el seu pes per el capital final.
+    """
+    t = cart.copy()
+    t["codi"] = t["isin"]
+    t["isin"] = t["isin"].map(lambda i: ISIN_ETF.get(i, i))
+    t["inicial"] = t["pes"] * capital
+    t["final"] = t["pes"] * res["final"]
+    t["rend"] = t["codi"].map(res["rend_fons"])
+    t["que_passa"] = np.where(
+        t["estat"] == "Viu", "Es manté fins al final",
+        t["estat"].str.replace("Desaparegut ", "Desapareix el ", regex=False)
+        + " → els diners passen a " + t["bloc"].map(NOM_REFUGI))
+    ordre = {"Renda variable": 0, "Renda fixa": 1}
+    t = t.sort_values(["bloc", "pes"], key=lambda s: s.map(ordre) if s.name == "bloc" else -s, kind="mergesort")
+    return t[["nom_mostra", "isin", "gestora", "tipus", "bloc", "ter", "pes", "inicial", "final", "rend", "que_passa"]]
+
+
+# ---------- dates i durada ----------
+
+MESOS = ["gener", "febrer", "març", "abril", "maig", "juny", "juliol", "agost", "setembre", "octubre",
+         "novembre", "desembre"]
+
+
+def data_text(d) -> str:
+    """1 de gener de 2016, 31 d'octubre de 2025..."""
+    m = MESOS[d.month - 1]
+    return f"{d.day} {'d' + chr(39) if m[0] in 'aeiou' else 'de '}{m} de {d.year}"
+
+
+def amb_article(d) -> str:
+    """'l'1 de gener de 2016' o 'el 31 de desembre de 2025'."""
+    return ("l'" if d.day in (1, 11) else "el ") + data_text(d)
+
+
+def durada(inici, fi) -> str:
+    """Temps entre dues dates (ambdues incloses) en anys, mesos i dies."""
+    from dateutil.relativedelta import relativedelta
+    rd = relativedelta(pd.Timestamp(fi) + pd.Timedelta(days=1), pd.Timestamp(inici))
+
+    def u(n, sing, plur):
+        return f"{n} {sing if n == 1 else plur}"
+    return f"{u(rd.years, 'any', 'anys')}, {u(rd.months, 'mes', 'mesos')} i {u(rd.days, 'dia', 'dies')}"
+
+
+def periode(t0) -> dict:
+    """Dates reals de la inversió: es compra l'endemà de t0 i es valora a l'últim dia de dades."""
+    inici = pd.Timestamp(t0) + pd.Timedelta(days=1)
+    fi = pd.Timestamp("2025-12-31")
+    return {"inici": inici, "fi": fi, "durada": durada(inici, fi),
+            "text": f"Entre {amb_article(inici)} i {amb_article(fi)} ({durada(inici, fi)})",
+            "curt": f"{inici:%d/%m/%Y} – {fi:%d/%m/%Y}"}
 
 
 def perfils_veins(perfil: str) -> list[str]:
@@ -164,7 +227,8 @@ def pct(x, dec=1):
     return f"{x * 100:.{dec}f} %".replace(".", ",")
 
 
-def interpretar(perfil: str, res: dict, alternativa_etf: dict | None) -> tuple[list[str], list[str]]:
+def interpretar(perfil: str, res: dict, alternativa_etf: dict | None,
+                per: dict | None = None) -> tuple[list[str], list[str]]:
     """
     Retorna (interpretació, recomanacions). Cada frase surt d'una regla
     aplicada als indicadors calculats; no hi ha text generat lliurement.
@@ -175,7 +239,7 @@ def interpretar(perfil: str, res: dict, alternativa_etf: dict | None) -> tuple[l
     txt, rec = [], []
 
     guany = jo["final"] - jo["aportat"]
-    txt.append(f"Amb la cartera **{FEM[perfil]}** hauries aportat {eur(jo['aportat'])} i "
+    txt.append((f"{per['text']}, a" if per else "A") + f"mb la cartera **{FEM[perfil]}** hauries aportat {eur(jo['aportat'])} i "
                f"n'hauries acabat tenint {eur(jo['final'])}: un {'guany' if guany >= 0 else 'pèrdua'} "
                f"de {eur(abs(guany))}. La rendibilitat neta va ser del {pct(ind['Rendibilitat anualitzada'])} anual.")
     txt.append(f"El pitjor moment va ser una caiguda del {pct(ind['Màxim drawdown'])} des del màxim. "

@@ -15,9 +15,10 @@ from fpdf import FPDF  # noqa: E402
 import cartera as k  # noqa: E402
 
 FONTS = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
-VERD = (31, 111, 120)
+VERD = (15, 118, 110)
+NIT = (11, 37, 64)
 GRIS = (107, 124, 134)
-COLORS_MPL = {"jo": "#1f6f78", "menys": "#6aa9c8", "mes": "#e07a5f"}
+COLORS_MPL = {"jo": "#0f766e", "menys": "#3b82c4", "mes": "#e2725b"}
 
 
 def _net(t: str) -> str:
@@ -59,7 +60,8 @@ class _PDF(FPDF):
                         f"futures i no són assessorament financer. Pàgina {self.page_no()}.", align="C")
 
 
-def crear_pdf(nom, perfil, perfil_test, punts, prefs: dict, x: dict, txt: list, rec: list) -> bytes:
+def crear_pdf(nom, perfil, perfil_test, punts, prefs: dict, x: dict, txt: list, rec: list,
+              capital: float = 0) -> bytes:
     pdf = _PDF(format="A4")
     pdf.add_font("dv", "", str(FONTS / "DejaVuSans.ttf"))
     pdf.add_font("dv", "B", str(FONTS / "DejaVuSans-Bold.ttf"))
@@ -69,8 +71,10 @@ def crear_pdf(nom, perfil, perfil_test, punts, prefs: dict, x: dict, txt: list, 
     w = pdf.epw
 
     # capçalera
-    pdf.set_fill_color(*VERD)
+    pdf.set_fill_color(*NIT)
     pdf.rect(0, 0, 210, 34, "F")
+    pdf.set_fill_color(*VERD)
+    pdf.rect(0, 34, 210, 1.6, "F")
     pdf.set_xy(16, 9)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("dv", "B", 17)
@@ -144,23 +148,47 @@ def crear_pdf(nom, perfil, perfil_test, punts, prefs: dict, x: dict, txt: list, 
         pdf.multi_cell(0, 5, "•  " + _net(t), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(0.8)
 
-    # composició
-    titol(f"6. Composició de la teva cartera ({perfil.lower()})")
-    cart = x["carts"][perfil]
-    pdf.set_font("dv", "B", 8.5)
-    pdf.set_fill_color(234, 242, 243)
-    amples = [w - 78, 26, 16, 22, 14]
-    for a, h in zip(amples, ["Fons", "Tipus", "TER", "Estat", "Pes"]):
-        pdf.cell(a, 6, h, fill=True)
-    pdf.ln()
+    # composició exacta de cada cartera
+    carteres = [(p, x["carts"][p], x["res"][p]) for p in x["perfils"]]
+    if x.get("alt") is not None and "cart" in x["alt"]:
+        carteres.append((f"{perfil} només amb ETF", x["alt"]["cart"], x["alt"]))
+    pdf.add_page()
+    titol("6. Composició exacta de cada cartera")
     pdf.set_font("dv", "", 8.5)
-    for _, f in cart.iterrows():
-        nom_f = f["nom_mostra"] if len(f["nom_mostra"]) <= 62 else f["nom_mostra"][:60] + "…"
-        estat = "Viu" if f["estat"] == "Viu" else "Desaparegut"
-        for a, v in zip(amples, [nom_f, f["tipus"], f"{f['ter']:.2f} %".replace(".", ","), estat,
-                                 f"{f['pes'] * 100:.1f} %".replace(".", ",")]):
-            pdf.cell(a, 5.5, v)
+    pdf.set_text_color(*GRIS)
+    pdf.multi_cell(0, 4.2, "Pes de cada producte, diners invertits el primer dia (capital inicial), valor al final "
+                   "del període i rendibilitat anual del producte. Les aportacions periòdiques es reparteixen "
+                   "amb els mateixos pesos.", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_text_color(29, 43, 54)
+    amples = [w - 100, 27, 13, 13, 23, 24]
+    for nom_c, cart, r in carteres:
+        comp = k.composicio(cart, r, capital)
+        if pdf.get_y() > 240:
+            pdf.add_page()
+        pdf.ln(2)
+        pdf.set_font("dv", "B", 10)
+        pdf.set_text_color(*NIT)
+        etq = nom_c if "ETF" in nom_c else f"Cartera {k.FEM[nom_c]}{' (la teva)' if nom_c == perfil else ''}"
+        pdf.cell(0, 6, f"{etq} · capital final {k.eur(r['final'])}", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(29, 43, 54)
+        pdf.set_font("dv", "B", 7.5)
+        pdf.set_fill_color(234, 242, 243)
+        for a, h in zip(amples, ["Producte", "ISIN", "TER", "Pes", "Invertit inici", "Valor final"]):
+            pdf.cell(a, 5.5, h, fill=True, align="L" if h in ("Producte", "ISIN") else "R")
         pdf.ln()
+        for _, f in comp.iterrows():
+            pdf.set_font("dv", "", 7.5)
+            nom_f = f["nom_mostra"] if len(f["nom_mostra"]) <= 52 else f["nom_mostra"][:50] + "…"
+            vals = [nom_f, f["isin"], f"{f['ter']:.2f} %".replace(".", ","), k.pct(f["pes"]),
+                    k.eur(f["inicial"]), k.eur(f["final"])]
+            for a, v, al in zip(amples, vals, "LLRRRR"):
+                pdf.cell(a, 4.8, v, align=al)
+            pdf.ln()
+            if not f["que_passa"].startswith("Es manté"):
+                pdf.set_font("dv", "", 7)
+                pdf.set_text_color(180, 83, 9)
+                pdf.cell(0, 4, "     " + f["que_passa"], new_x="LMARGIN", new_y="NEXT")
+                pdf.set_text_color(29, 43, 54)
     pdf.ln(2)
     pdf.set_font("dv", "", 8)
     pdf.set_text_color(*GRIS)

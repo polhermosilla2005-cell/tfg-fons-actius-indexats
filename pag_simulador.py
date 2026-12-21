@@ -26,12 +26,18 @@ def _anar(pas: int):
 
 
 # ------------------------------------------------------------------ 1. benvinguda
-def _benvinguda():
+def _benvinguda(d):
     ui.hero("Descobreix quina cartera d'inversió s'ajusta a tu",
             "Respon unes preguntes i veuràs com haurien evolucionat diferents carteres de fons i ETF "
-            "amb dades reals des del 2016, quant t'haurien costat i quin risc hauries assumit.")
+            "amb dades reals, quant t'haurien costat i quin risc hauries assumit.",
+            eyebrow="Simulador de carteres · TFG",
+            xifres=[(f"{len(d['fons']):,}".replace(",", "."), "classes de fons analitzades"),
+                    (f"{int(d['fons']['desaparegut'].sum()):,}".replace(",", "."), "fons desapareguts inclosos"),
+                    ("10 anys", "de dades reals (2016-2025)"),
+                    (str(len(d["etf_fons"])), "ETF UCITS de referència")])
     a, b = st.columns([3, 2], gap="large")
     with a:
+        st.markdown("#### Comencem")
         with st.form("registre"):
             nom = st.text_input("Nom o identificador", S.get("nom", ""), placeholder="Per exemple, Laia o L.G.")
             mail = st.text_input("Correu electrònic (opcional, per rebre l'informe)", S.get("mail", ""),
@@ -50,17 +56,21 @@ def _benvinguda():
                     _anar(1)
     with b:
         st.markdown("#### Com funciona")
-        st.markdown("1. **El teu perfil**: 5 preguntes per saber quin risc pots assumir.\n"
-                    "2. **Preferències**: quant inverteixes, on i en quin tipus de producte.\n"
-                    "3. **Resultats**: tres carteres comparades, gràfics i conclusions.\n"
-                    "4. **Informe**: descarrega-te-les en PDF o rep-les per correu.")
+        passos_html = "".join(
+            f'<div class="mini"><div class="ic">{ic}</div><div><b>{t}</b><span>{x}</span></div></div>'
+            for ic, t, x in [
+                ("🧭", "El teu perfil", "5 preguntes per saber quin risc pots assumir."),
+                ("⚙️", "Preferències", "Quant inverteixes, on (zona euro o internacional) i amb quins productes."),
+                ("📊", "Resultats", "Tres carteres comparades, la seva composició exacta i conclusions."),
+                ("📄", "Informe", "Descarrega-te'l en PDF o rep-lo per correu.")])
+        st.markdown(f'<div class="panell">{passos_html}</div>', unsafe_allow_html=True)
         st.markdown('<p class="nota">🔒 Les dades que escrius només es fan servir durant aquesta '
                     "sessió per personalitzar l'informe. No es guarden enlloc.</p>", unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ 2. perfil
 def _perfil():
-    st.markdown(f"### {S.nom}, quin risc estàs disposat a assumir?")
+    ui.seccio("Pas 2 de 4 · Qüestionari de risc", f"{S.nom}, quin risc estàs disposat a assumir?")
     st.caption("No hi ha respostes bones ni dolentes. Respon pensant en com ets tu.")
     with st.form("questionari"):
         resp = []
@@ -86,10 +96,11 @@ def _perfil():
 # ------------------------------------------------------------------ 3. preferències
 def _preferencies():
     p = S.perfil_test
-    st.markdown(
-        f'<div class="hero"><h2>El teu perfil és {p.lower()}</h2><p>{q.DESCRIPCIO[p]} '
-        f"({S.punts} punts de 20) · Cartera de referència: {k.PERFILS[p]['rv']:.0%} renda variable i "
-        f"{1 - k.PERFILS[p]['rv']:.0%} renda fixa.</p></div>", unsafe_allow_html=True)
+    ui.hero(f"El teu perfil és {p.lower()}", q.DESCRIPCIO[p], eyebrow="Resultat del qüestionari",
+            xifres=[(f"{S.punts} / 20", "punts al qüestionari"),
+                    (k.pct(k.PERFILS[p]["rv"], 0), "renda variable (borsa)"),
+                    (k.pct(1 - k.PERFILS[p]["rv"], 0), "renda fixa (bons)"),
+                    (k.pct(k.PERFILS[p]["caiguda_tolerada"], 0), "caiguda que sol tolerar")])
     with st.form("prefs"):
         st.markdown("#### Quant vols invertir?")
         a, b, c = st.columns(3)
@@ -141,9 +152,10 @@ def _calcular(d, r_tots):
             ue = k.univers(d, r_tots, t0, "Només ETF", S.ambit)
             ce = k.construir(ue, S.perfil, S.n_fons, "Cost més baix (TER)", "Només ETF")
             alt = k.avaluar(ce, r_tots, d["rf"], inici, S.capital, S.aport, PERIODES[S.periode])
+            alt["cart"] = ce
         except ValueError:
             alt = None
-    return {"t0": t0, "inici": inici, "u": u, "perfils": perfils, "carts": carts, "res": res, "alt": alt}
+    return {"t0": t0, "inici": inici, "per": k.periode(t0), "u": u, "perfils": perfils, "carts": carts, "res": res, "alt": alt}
 
 
 def _etiqueta(p):
@@ -164,9 +176,6 @@ def _grafic_capital(x):
     if x["alt"] is not None:
         fig.add_scatter(x=x["alt"]["sim"].index, y=x["alt"]["sim"]["capital"], name=f"{S.perfil} només amb ETF",
                         line=dict(color=ui.COLOR["etf"], dash="dash", width=1.5))
-    fig.update_layout(template="plotly_white", height=430, hovermode="x unified", yaxis_title="€",
-                      yaxis_tickformat=",.0f", legend=dict(orientation="h", y=-0.15),
-                      margin=dict(l=10, r=10, t=10, b=10), separators=",.")
     return fig
 
 
@@ -179,8 +188,6 @@ def _grafic_caigudes(x):
         fig.add_scatter(x=niv.index, y=(niv / niv.cummax() - 1) * 100, name=f"{p} ({et.lower()})",
                         line=dict(color=col, width=2.5 if p == S.perfil else 1.5),
                         fill="tozeroy" if p == S.perfil else None)
-    fig.update_layout(template="plotly_white", height=380, hovermode="x unified", yaxis_title="% des del màxim",
-                      legend=dict(orientation="h", y=-0.2), margin=dict(l=10, r=10, t=10, b=10), separators=",.")
     return fig
 
 
@@ -192,23 +199,30 @@ def _resultats(d, r_tots):
         if st.button("← Canviar preferències"):
             _anar(2)
         return
-    res, jo = x["res"], x["res"][S.perfil]
+    res, jo, per = x["res"], x["res"][S.perfil], x["per"]
     guany = jo["final"] - jo["aportat"]
     ui.hero(f"{S.nom}, aquests són els teus resultats",
-            f"Si haguessis invertit amb la cartera {k.FEM[S.perfil]} entre {x['inici']:%m/%Y} i 12/2025, "
-            f"hauries aportat {k.eur(jo['aportat'])} i ara tindries <b>{k.eur(jo['final'])}</b> "
-            f"({'+' if guany >= 0 else '−'}{k.eur(abs(guany))}).")
+            f"{per['text']}, amb la cartera {k.FEM[S.perfil]} hauries aportat {k.eur(jo['aportat'])} "
+            f"i ara tindries <b>{k.eur(jo['final'])}</b> ({'+' if guany >= 0 else '−'}{k.eur(abs(guany))}).",
+            eyebrow=f"Perfil {S.perfil.lower()} · {S.ambit} · {S.producte.lower()}")
+    ui.kpis([("Data d'inici", f"{per['inici']:%d/%m/%Y}", f"capital inicial: {k.eur(S.capital)}"),
+             ("Data final", f"{per['fi']:%d/%m/%Y}", "últimes dades disponibles"),
+             ("Temps invertit", per["durada"].split(",")[0],
+              per["durada"].split(", ", 1)[1] if ", " in per["durada"] else ""),
+             ("Aportacions", k.eur(S.aport), f"{S.periode.lower()} · {k.eur(jo['aportat'])} en total")])
 
+    ui.seccio("Comparació", "La teva cartera i les dues del costat")
     cols = st.columns(len(x["perfils"]), gap="medium")
     for col, p in zip(cols, x["perfils"]):
         et, color = _etiqueta(p)
         col.markdown(ui.targeta(et, color, p, res[p], p == S.perfil), unsafe_allow_html=True)
-    st.markdown(f'<p class="nota">Passa el ratolí per sobre de cada indicador per veure què vol dir. '
-                f"{len(x['u'])} fons i ETF candidats, triats amb la informació disponible a {x['t0']:%m/%Y}.</p>",
-                unsafe_allow_html=True)
+    st.markdown(f'<p class="nota" style="margin-top:10px">Passa el ratolí per sobre de cada indicador per veure què '
+                f"vol dir. {len(x['u'])} fons i ETF candidats, triats amb la informació disponible el "
+                f"{x['t0']:%d/%m/%Y}.</p>", unsafe_allow_html=True)
 
-    txt, rec = k.interpretar(S.perfil, res, x["alt"])
-    t1, t2, t3, t4 = st.tabs(["💡 Conclusions", "📈 Evolució", "📉 Risc", "🧺 Composició"])
+    txt, rec = k.interpretar(S.perfil, res, x["alt"], per)
+    st.write("")
+    t1, t4, t2, t3 = st.tabs(["💡 Conclusions", "🧺 Composició exacta", "📈 Evolució", "📉 Risc"])
     with t1:
         a, b = st.columns(2, gap="large")
         with a:
@@ -220,33 +234,28 @@ def _resultats(d, r_tots):
             for t in rec:
                 st.markdown(f'<div class="rec">{_md(t)}</div>', unsafe_allow_html=True)
             st.caption("Les conclusions surten de regles fixes aplicades als indicadors calculats.")
-    with t2:
-        st.plotly_chart(_grafic_capital(x), use_container_width=True)
-        st.caption("Línia de punts: diners que hauries posat de la teva butxaca. Línia discontínua: "
-                   "la mateixa cartera feta només amb ETF de cost baix.")
-    with t3:
-        st.plotly_chart(_grafic_caigudes(x), use_container_width=True)
-        st.caption("Quant per sota del seu màxim anterior estava cada cartera a cada moment. "
-                   "Les caigudes del 2020 (covid) i del 2022 (inflació i tipus) es veuen clarament.")
     with t4:
-        for p in x["perfils"]:
-            et, _ = _etiqueta(p)
-            with st.expander(f"{p} · {et}", expanded=(p == S.perfil)):
-                t = x["carts"][p][["nom_mostra", "tipus", "bloc", "ter", "estat", "pes"]].copy()
-                t.columns = ["Fons", "Tipus", "Bloc", "TER (%)", "Estat", "Pes"]
-                t["Pes"] = (t["Pes"] * 100).round(1).astype(str).str.replace(".", ",") + " %"
-                t["TER (%)"] = t["TER (%)"].round(2)
-                st.dataframe(t, hide_index=True, use_container_width=True)
-        st.caption("Si un fons desapareix, els diners es traspassen a l'ETF de referència del seu bloc "
-                   "(MSCI World per a renda variable, € Aggregate Bond per a renda fixa).")
+        _composicio(x)
+    with t2:
+        ui.grafic(_grafic_capital(x), 440, hovermode="x unified", yaxis_tickformat=",.0f",
+                  yaxis_ticksuffix=" €")
+        ui.llegir("Cada línia és el valor que hauria tingut cada cartera mes a mes. La <b>línia de punts</b> "
+                  "són els diners que hauries posat de la teva butxaca: la distància entre una cartera i aquesta "
+                  "línia és el que hauries guanyat (o perdut). La <b>línia discontínua</b> és la mateixa cartera "
+                  "feta només amb ETF de cost baix, per veure l'efecte de les comissions.")
+    with t3:
+        ui.grafic(_grafic_caigudes(x), 380, hovermode="x unified", yaxis_ticksuffix=" %")
+        ui.llegir("Mostra quant per sota del seu màxim anterior estava cada cartera a cada moment. "
+                  "A 0 % la cartera és en màxims; com més avall, més gran és la pèrdua que hauries vist en "
+                  "aquell moment. Es veuen les caigudes del 2020 (covid) i del 2022 (inflació i pujada de tipus).")
     ui.glossari()
 
     # ---- informe
-    st.markdown("### 📄 El teu informe")
+    ui.seccio("Informe", "📄 Endú-te els resultats")
     prefs = {"Capital inicial": k.eur(S.capital), "Aportació": f"{k.eur(S.aport)} ({S.periode.lower()})",
              "Àmbit": S.ambit, "Producte": S.producte, "Nombre de fons": S.n_fons, "Criteri": S.criteri,
-             "Període": f"{x['inici']:%m/%Y} – 12/2025"}
-    pdf = informe.crear_pdf(S.nom, S.perfil, S.perfil_test, S.punts, prefs, x, txt, rec)
+             "Període": per["curt"], "Temps invertit": per["durada"]}
+    pdf = informe.crear_pdf(S.nom, S.perfil, S.perfil_test, S.punts, prefs, x, txt, rec, S.capital)
     a, b, c = st.columns(3)
     a.download_button("⬇️ Descarregar l'informe (PDF)", pdf, file_name=f"informe_inversio_{S.nom}.pdf",
                       mime="application/pdf", type="primary", use_container_width=True)
@@ -265,6 +274,41 @@ def _resultats(d, r_tots):
         _anar(2)
 
 
+def _composicio(x):
+    st.markdown("Aquests són **tots els productes** de cada cartera, amb el codi ISIN per poder-los "
+                "buscar a qualsevol banc, el pes, els diners que s'hi haurien posat el primer dia i el que "
+                "valdrien al final.")
+    opcions = [f"{p} · {_etiqueta(p)[0].lower()}" for p in x["perfils"]]
+    if x["alt"] is not None:
+        opcions.append(f"{S.perfil} · alternativa només amb ETF")
+    tria = st.radio("Cartera", opcions, index=x["perfils"].index(S.perfil), horizontal=True,
+                    label_visibility="collapsed")
+    if tria.endswith("ETF"):
+        cart, r = x["alt"]["cart"], x["alt"]
+    else:
+        p = x["perfils"][opcions.index(tria)]
+        cart, r = x["carts"][p], x["res"][p]
+    comp = k.composicio(cart, r, S.capital)
+    st.markdown(ui.taula_composicio(comp, r["final"]), unsafe_allow_html=True)
+    ui.llegir("La cartera es reequilibra cada mes perquè cada producte mantingui el seu pes. Les aportacions "
+              "periòdiques es reparteixen amb els mateixos percentatges. Si un fons desapareix (fusió o "
+              "liquidació), els seus diners passen a l'ETF de referència del seu bloc: iShares Core MSCI World "
+              "per a la renda variable i iShares Core € Aggregate Bond per a la renda fixa. La rendibilitat "
+              "anual de cada producte ja inclou aquest canvi.", "Com funciona la cartera")
+    totes = []
+    for p in x["perfils"]:
+        c_ = k.composicio(x["carts"][p], x["res"][p], S.capital).assign(cartera=p)
+        totes.append(c_)
+    if x["alt"] is not None:
+        totes.append(k.composicio(x["alt"]["cart"], x["alt"], S.capital).assign(cartera=f"{S.perfil} (només ETF)"))
+    csv = pd.concat(totes).rename(columns={
+        "nom_mostra": "producte", "ter": "ter_%", "inicial": "invertit_inici_eur",
+        "final": "valor_final_eur", "rend": "rend_anual", "que_passa": "que_passa"})
+    st.download_button("⬇️ Descarregar la composició de totes les carteres (CSV)",
+                       csv.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
+                       file_name="composicio_carteres.csv", mime="text/csv")
+
+
 def _md(t: str) -> str:
     """Negretes de markdown a HTML (dins dels quadres de recomanació)."""
     return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
@@ -281,7 +325,7 @@ def pagina():
     if S.pas > 2 and "capital" not in S:
         S.pas = 2
     ui.passos(S.pas, PASSOS)
-    [_benvinguda, _perfil, _preferencies, lambda: _resultats(d, r_tots)][S.pas]()
+    [lambda: _benvinguda(d), _perfil, _preferencies, lambda: _resultats(d, r_tots)][S.pas]()
     st.markdown('<p class="nota" style="margin-top:30px">Eina educativa elaborada per a un Treball de Fi de Grau. '
                 "Resultats calculats amb dades passades: no garanteixen rendibilitats futures i no són "
                 "assessorament financer.</p>", unsafe_allow_html=True)
