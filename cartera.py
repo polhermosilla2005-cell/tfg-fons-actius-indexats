@@ -24,12 +24,13 @@ NOMS_PERFILS = list(PERFILS)
 FEM = {"Conservador": "conservadora", "Moderat": "moderada", "Equilibrat": "equilibrada",
        "Dinàmic": "dinàmica", "Agressiu": "agressiva"}  # "la cartera moderada"
 PATRIMONI_MINIM = 20e6  # € : deixa fora fons molt petits
-SALT_EXTREM = 0.40  # rendibilitat mensual > 40 % en valor absolut = dada sospitosa
+SALT_EXTREM = 0.40
+TER_MIN_FONS, TER_MAX_FONS = 0.15, 5.0  # % anual  # rendibilitat mensual > 40 % en valor absolut = dada sospitosa
 
 
 def rendiments_tots(d) -> pd.DataFrame:
     """Rendibilitats mensuals de tots els fons CNMV i ETF, en una sola taula."""
-    vl = pd.concat([d["vl"], d["etf"]], axis=1)
+    vl = pd.concat([d["vl"], d["etf"], d["int_vl"]], axis=1)
     return c.rendiments(vl).iloc[1:]
 
 
@@ -43,6 +44,39 @@ AMBITS = {
 }
 
 
+COLS = ["isin", "isin_real", "nom_mostra", "gestora", "vocacio", "tipus", "ter", "patrimoni", "estat", "grup", "clau_index"]
+
+# Diversificació dels ETF: zona que cobreix l'índex (i, per a la renda fixa, el tipus de bons)
+ZONES = [("Món", r"world|acwi|all.?world|global|international"),
+         ("Emergents", r"emerging|\bem\b|china|india|brazil|latin|frontier|gcc|saudi|mexico"),
+         ("Àsia i Japó", r"japan|topix|nikkei|asia|pacific|korea|taiwan|australia"),
+         ("Zona euro", r"euro stoxx|eurostoxx|\bemu\b|eurozone|euro area|euroland|dax|cac 40|ibex|mib|"
+                       r"german|france|italy|spain|eurogov|\batx\b|austria|netherlands|belgi|finland|portugal|ireland"),
+         ("EUA", r"\busa?\b|u\.s\.|s&p 500|s&p500|america|nasdaq|russell|\bus\b"),
+         ("Europa", r"europe|european|stoxx 600|\buk\b|ftse 100|swiss|switzerland|nordic"),
+         ("Zona euro", r"\beuro\b|€|\beur\b")]
+TIPUS_BONS = [("inflació", r"inflation|linker|tips"), ("alt rendiment", r"high yield|\bhy\b"),
+              ("corporatius", r"corp|credit"), ("curt termini", r"0-1|1-3|short|ultrashort|cash|overnight|money"),
+              ("governs", r"gov|treasur|sovereign|bund|gilt")]
+
+
+def _grup(nom: str, index: str, vocacio: str) -> str:
+    import re
+    t = f"{nom} {index}".lower()
+    zona = next((z for z, p in ZONES if re.search(p, t)), "Altres")
+    if vocacio.startswith("Renta Variable"):
+        return zona
+    tb = next((b for b, p in TIPUS_BONS if re.search(p, t)), "agregat")
+    return f"{zona} · {tb}"
+
+
+def _clau_index(nom: str, index) -> str:
+    import re
+    if isinstance(index, str) and index.strip():
+        return index.strip().lower()
+    return re.sub(r"\b(acc|dist|dis|ucits|etf|eur|usd|hedged|\(.*?\)|\d?c|\d?d)\b", "", nom.lower()).strip()
+
+
 def univers(d, r_tots: pd.DataFrame, t0: pd.Timestamp, producte: str,
             ambit: str = "Tots dos") -> pd.DataFrame:
     """Fons candidats a la data t0, amb la informació coneguda en aquell moment."""
@@ -54,8 +88,10 @@ def univers(d, r_tots: pd.DataFrame, t0: pd.Timestamp, producte: str,
         trim = trim[(trim["data"] > t0 - pd.DateOffset(months=6))]  # informació recent
         f = d["fons"][["isin", "nom", "compartiment", "classe", "gestora", "ultim_mes", "desaparegut"]]
         u = trim.merge(f, on="isin")
+        # TER creïble: per sota del 0,15 % un fons no cotitzat sol ser una dada incompleta o un període
+        # especial (p. ex. un antic garantit sense comissions); per sobre del 5 %, un error de la dada
         u = u[u["vocacio"].isin(voc) & (u["divisa"] == "EUR") & (u["patrimoni"] >= PATRIMONI_MINIM)
-              & (u["ter"] > 0)]  # TER 0 = vehicles especials (p. ex. traspassos), no fons normals
+              & u["ter"].between(TER_MIN_FONS, TER_MAX_FONS)]
         # ha de tenir valor liquidatiu a t0
         vl_t0 = d["vl"].loc[t0]
         u = u[u["isin"].map(vl_t0).notna()]
@@ -70,13 +106,36 @@ def univers(d, r_tots: pd.DataFrame, t0: pd.Timestamp, producte: str,
                                    | (u["compartiment"] == u["nom"]),
                                    u["nom"], u["nom"] + " – " + u["compartiment"])
         u["estat"] = np.where(u["desaparegut"], "Desaparegut " + u["ultim_mes"].dt.strftime("%m/%Y"), "Viu")
-        files.append(u[["isin", "nom_mostra", "gestora", "vocacio", "tipus", "ter", "patrimoni", "estat"]])
+        u["isin_real"] = u["isin"]
+        u["grup"] = u["clau_index"] = u["isin"]  # els fons no es dupliquen entre ells
+        files.append(u[COLS])
+        # fons internacionals (Luxemburg): només si tenen valor a t0 i TER conegut
+        fi = d["int_fons"]
+        if len(fi):
+            fi = fi[fi["isin"].map(d["int_vl"].loc[t0]).notna() & fi["vocacio"].isin(voc)
+                    & fi["ter"].between(TER_MIN_FONS, TER_MAX_FONS)].copy()
+            if len(fi):
+                fi = fi[~fi["isin"].map(r_tots[fi["isin"]].abs().max() > SALT_EXTREM).astype(bool)]
+        if len(fi):
+            fi["isin_real"], fi["nom_mostra"], fi["estat"] = fi["isin"], fi["nom"].str.title(), "Viu"
+            fi["gestora"] = fi["gestora"].str.title() + " · " + fi["pais"]
+            fi["patrimoni"] = np.nan
+            fi["grup"] = fi["clau_index"] = fi["isin"]
+            files.append(fi[COLS])
     if producte in ("Només ETF", "Barreja"):
         e = d["etf_fons"].copy()
-        e = e[e["isin"].map(d["etf"].loc[t0]).notna() & e["vocacio"].isin(voc)]
-        e["nom_mostra"], e["gestora"], e["tipus"] = e["nom"], "iShares (BlackRock)", "ETF"
-        e["patrimoni"], e["estat"] = np.nan, "Viu"
-        files.append(e[["isin", "nom_mostra", "gestora", "vocacio", "tipus", "ter", "patrimoni", "estat"]])
+        e = e[e["isin"].map(d["etf"].loc[t0]).notna() & e["vocacio"].isin(voc) & (e["ter"] > 0)]
+        e = e[~e["isin"].map(r_tots[e["isin"]].abs().max() > SALT_EXTREM)]  # preus amb errors
+        e["nom_mostra"], e["estat"] = e["nom"], "Viu"
+        idx = e["index"] if "index" in e else pd.Series("", index=e.index)
+        e["grup"] = [_grup(n, str(i) if isinstance(i, str) else "", v) for n, i, v in zip(e["nom"], idx, e["vocacio"])]
+        e["clau_index"] = [_clau_index(n, i) for n, i in zip(e["nom"], idx)]
+        e["patrimoni"] = np.nan
+        if d.get("etf_aum") is not None:  # patrimoni a l'últim desembre conegut a t0
+            a = d["etf_aum"][d["etf_aum"]["data"] <= t0]
+            a = a[a["data"] == a["data"].max()].set_index("isin_real")["patrimoni"]
+            e["patrimoni"] = e["isin_real"].map(a)
+        files.append(e[COLS])
     u = pd.concat(files, ignore_index=True)
     u["bloc"] = np.where(u["vocacio"].isin(RV), "Renda variable", "Renda fixa")
     # rendibilitat dels 12 mesos anteriors a t0 (si n'hi ha)
@@ -101,12 +160,22 @@ def _tria(cand: pd.DataFrame, n: int, criteri: str, barreja: bool) -> pd.DataFra
         cand = cand.assign(patrimoni=cand["patrimoni"].fillna(-1))
     # empat (mateix valor): desempata per ISIN, perquè el resultat sigui sempre el mateix
     cand = cand.dropna(subset=[col]).sort_values([col, "isin"], ascending=[asc, True], kind="mergesort")
+    cand = cand.drop_duplicates("clau_index")  # un sol producte per índex (classes Acc/Dist, etc.)
     if not barreja:
-        return cand.head(n)
+        return _diversa(cand, n)
     # barreja: meitat fons i meitat ETF, alternant
-    fons, etf = cand[cand["tipus"] != "ETF"], cand[cand["tipus"] == "ETF"]
+    es_etf = cand["tipus"].str.startswith("ETF")
+    fons, etf = cand[~es_etf], cand[es_etf]
     n_etf = min(len(etf), n // 2)
-    return pd.concat([etf.head(n_etf), fons.head(n - n_etf)])
+    return pd.concat([_diversa(etf, n_etf), fons.head(n - n_etf)])
+
+
+def _diversa(cand: pd.DataFrame, n: int) -> pd.DataFrame:
+    """Primer el millor de cada grup (zona/tipus); si en falten, els següents millors."""
+    primers = cand.drop_duplicates("grup").head(n)
+    if len(primers) < n:
+        primers = pd.concat([primers, cand.drop(primers.index).head(n - len(primers))])
+    return primers.loc[[i for i in cand.index if i in primers.index]]
 
 
 def construir(u: pd.DataFrame, perfil: str, n_fons: int, criteri: str, producte: str) -> pd.DataFrame:
@@ -133,10 +202,6 @@ def construir(u: pd.DataFrame, perfil: str, n_fons: int, criteri: str, producte:
 # On van els diners si un fons desapareix: l'ETF de referència del mateix bloc
 ETF_REFUGI = {"Renda variable": "IWDA.AS", "Renda fixa": "IEAG.AS"}
 NOM_REFUGI = {"Renda variable": "iShares Core MSCI World", "Renda fixa": "iShares Core € Aggregate Bond"}
-# ISIN oficial de cada ETF (a la base es guarden amb el codi de cotització de Yahoo)
-ISIN_ETF = {"IWDA.AS": "IE00B4L5Y983", "SXR8.DE": "IE00B5BMR087", "IS3N.DE": "IE00BKM4GZ66",
-            "EXSA.DE": "DE0002635307", "IEAG.AS": "IE00B3DKXQ41", "IEAC.AS": "IE00B3F81R35",
-            "IBGS.AS": "IE00B14X4Q57"}
 
 
 def avaluar(cart, r_tots, rf, inici, capital, aportacio, cada):
@@ -163,7 +228,7 @@ def composicio(cart: pd.DataFrame, res: dict, capital: float) -> pd.DataFrame:
     """
     t = cart.copy()
     t["codi"] = t["isin"]
-    t["isin"] = t["isin"].map(lambda i: ISIN_ETF.get(i, i))
+    t["isin"] = t["isin_real"].fillna(t["isin"])
     t["inicial"] = t["pes"] * capital
     t["final"] = t["pes"] * res["final"]
     t["rend"] = t["codi"].map(res["rend_fons"])

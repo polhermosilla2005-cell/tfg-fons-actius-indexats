@@ -33,8 +33,8 @@ def _benvinguda(d):
             eyebrow="Simulador de carteres · TFG",
             xifres=[(f"{len(d['fons']):,}".replace(",", "."), "classes de fons analitzades"),
                     (f"{int(d['fons']['desaparegut'].sum()):,}".replace(",", "."), "fons desapareguts inclosos"),
-                    ("10 anys", "de dades reals (2016-2025)"),
-                    (str(len(d["etf_fons"])), "ETF UCITS de referència")])
+                    (f"{len(d['int_fons']):,}".replace(",", "."), "fons internacionals (Luxemburg)"),
+                    (f"{len(d['etf_fons']):,}".replace(",", "."), "ETF UCITS de tot el món")])
     a, b = st.columns([3, 2], gap="large")
     with a:
         st.markdown("#### Comencem")
@@ -111,7 +111,7 @@ def _preferencies():
         st.markdown("#### On i com vols invertir?")
         a, b = st.columns(2)
         ambit = a.radio("Àmbit geogràfic", list(k.AMBITS), index=list(k.AMBITS).index(S.get("ambit", "Tots dos")),
-                        help="Zona euro: fons de borsa i renda fixa europeus. Internacional: de tot el món.")
+                        help="Zona euro: fons i ETF de borsa europea i renda fixa en euros. Internacional: de tot el món.")
         producte = b.radio("Tipus de producte", ["Només fons", "Només ETF", "Barreja"],
                            index=["Només fons", "Només ETF", "Barreja"].index(S.get("producte", "Barreja")),
                            help=f"ETF: {ui.GLOSSARI['ETF']}")
@@ -120,8 +120,10 @@ def _preferencies():
         criteri = b.selectbox("Com es trien els fons", list(k.CRITERIS),
                               index=list(k.CRITERIS).index(S.get("criteri", "Cost més baix (TER)")))
         a, b = st.columns(2)
-        any_inici = a.slider("Des de quin any vols simular?", 2016, 2023, S.get("any_inici", 2016),
-                             help="La simulació fa servir dades reals fins a desembre del 2025.")
+        any_inici = a.slider("Des de quin any vols simular?", 2016, 2024, S.get("any_inici", 2016),
+                             help="La simulació fa servir dades reals fins a desembre del 2025. Els fons "
+                                  "internacionals que no són ETF només tenen dades des del 2022: entren a la "
+                                  "selecció si comences el 2023 o més tard.")
         perfil = b.select_slider("Perfil (pots ajustar-lo)", k.NOMS_PERFILS, value=S.get("perfil", p))
         x, y = st.columns(2)
         enrere = x.form_submit_button("← Tornar al qüestionari", use_container_width=True)

@@ -21,6 +21,7 @@ GLOSSARI = {
               "(Euribor). Com més alta, millor compensat està el risc.",
     "TER": "Despeses anuals del fons (gestió, dipòsit i altres). Es resten cada dia del valor del fons.",
     "ETF": "Fons que cotitza en borsa i normalment copia un índex. Sol tenir costos molt baixos.",
+    "ETF actiu": "ETF on un gestor tria els valors, com un fons actiu, però que cotitza en borsa.",
     "Fons indexat": "Fons que copia un índex en lloc d'intentar superar-lo. Costos baixos.",
     "Fons actiu": "Fons on un gestor tria els valors per intentar superar el mercat. Costos més alts.",
     "ISIN": "Codi internacional de 12 caràcters que identifica cada fons o ETF. Serveix per buscar-lo "
@@ -154,7 +155,7 @@ label[data-testid="stRadioOption"]:has(input:checked) {border-color: #0f766e; ba
 .taula .total td {background: #f8fafc; font-weight: 700;}
 .pill {display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 600; white-space: nowrap;}
 .pill.ETF {background: #e0f2fe; color: #0369a1;} .pill.ind {background: #dcfce7; color: #166534;}
-.pill.act {background: #fef3c7; color: #92400e;}
+.pill.act {background: #fef3c7; color: #92400e;} .pill.ETFa {background: #ede9fe; color: #5b21b6;}
 .barra {height: 5px; background: #eef2f6; border-radius: 6px; margin-top: 5px; width: 70px; margin-left: auto;}
 .barra i {display: block; height: 5px; border-radius: 6px; background: #0f766e;}
 .desap {color: #b45309; font-size: .8rem;}
@@ -251,7 +252,7 @@ def targeta(etiqueta: str, color: str, nom: str, r: dict, destacada: bool) -> st
 
 def taula_composicio(comp, capital_final: float) -> str:
     """Taula HTML amb la composició exacta d'una cartera, agrupada per blocs."""
-    pill = {"ETF": "ETF", "Fons indexat": "ind", "Fons actiu": "act"}
+    pill = {"ETF": "ETF", "ETF actiu": "ETFa", "Fons indexat": "ind", "Fons actiu": "act"}
     cap = ('<tr><th>Producte i gestora</th><th>ISIN</th><th>Tipus</th><th class="n">TER</th><th class="n">Pes</th>'
            '<th class="n">Invertit a l\'inici</th><th class="n">Valor al final</th>'
            '<th class="n">Rend. anual</th></tr>')
@@ -259,7 +260,7 @@ def taula_composicio(comp, capital_final: float) -> str:
     for bloc, g in comp.groupby("bloc", sort=False):
         files.append(f'<tr class="bloc"><td colspan="8">{bloc} · {k.pct(g["pes"].sum(), 0)} de la cartera</td></tr>')
         for _, f in g.iterrows():
-            gestora = str(f["gestora"]) if f["tipus"] == "ETF" else str(f["gestora"]).title()
+            gestora = str(f["gestora"]) if str(f["tipus"]).startswith("ETF") else str(f["gestora"]).title()
             nota = ("" if f["que_passa"].startswith("Es manté")
                     else f'<br><span class="desap">⚠ {html.escape(f["que_passa"])}</span>')
             ter = f"{f['ter']:.2f} %".replace(".", ",")
